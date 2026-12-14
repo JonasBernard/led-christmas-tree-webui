@@ -4,6 +4,35 @@ from statistics import mean
 from time import sleep
 
 
+# --- Color correction -------------------------------------------------------
+# The web color picker works in sRGB: its values are gamma-encoded for a
+# screen. The APA102 LEDs are linear: PWM duty cycle = light output. Sending
+# sRGB values straight to the LEDs makes everything look washed out (mid
+# values are far too bright, so orange turns yellow, pink turns white-ish).
+# We therefore decode sRGB -> linear light before writing to the LEDs.
+#
+# WHITE_BALANCE scales each channel afterwards, because the green and blue
+# dies are much brighter than the red one, so (1, 1, 1) looks cold/blue-green.
+# Tune these by eye: pick #ffffff and lower G/B until white looks neutral,
+# then check that #808080 still looks like a dim neutral white.
+WHITE_BALANCE = (1.0, 0.75, 0.65)  # (r, g, b), each 0..1
+
+
+def _srgb_to_linear(v):
+    v = min(max(float(v), 0.0), 1.0)
+    if v <= 0.04045:
+        return v / 12.92
+    return ((v + 0.055) / 1.055) ** 2.4
+
+
+def _to_led(rgb):
+    """Map an sRGB (r, g, b) tuple in 0..1 to corrected 8-bit LED values."""
+    return [
+        round(255 * _srgb_to_linear(v) * wb)
+        for v, wb in zip(rgb, WHITE_BALANCE)
+    ]
+
+
 class Pixel:
     def __init__(self, parent, index):
         self.parent = parent
@@ -85,7 +114,10 @@ class RGBXmasTree(SourceMixin, SPIDevice):
         end_of_frame = [0]*5
                      # SSSBBBBB (start, brightness)
         brightness = 0b11100000 | self._brightness_bits
-        pixels = [[int(255*v) for v in p] for p in value]
+        # Only the bytes sent to the LEDs are corrected; self._value keeps the
+        # original sRGB values so reading colors back (e.g. in the candle
+        # effect) still matches what was set.
+        pixels = [_to_led(p) for p in value]
         pixels = [[brightness, b, g, r] for r, g, b in pixels]
         pixels = [i for p in pixels for i in p]
         data = start_of_frame + pixels + end_of_frame
